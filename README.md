@@ -76,7 +76,14 @@ export interface DataAdapter {
   undoLastSwipe(): Promise<Listing | null>
   getMatches(): Promise<Match[]>
   updateSearchRadius(km): Promise<User>
+  // Abo & Boosts (4b) – Gating passiert hier
+  getSubscription() / subscribe(plan, period) / cancelSubscription()
+  getSwipeQuota(): Promise<{ used, limit, resets_at }>
+  getExploreListings(filter): Promise<{ listings, locked, hidden_count }>
+  getReceivedLikes(): Promise<{ locked: false, count, likes } | { locked: true, count }>
+  getBoostBalance() / buyBoosts(packId) / boostListing(listingId)
   resetDemoData?(): Promise<void>                                  // nur Mock
+  setDemoPlan?(plan): Promise<void>                                // nur Mock
 }
 ```
 
@@ -123,7 +130,7 @@ export interface DataAdapter {
 Später (USP): Swipe-to-Swap, Smart Matching, Ringtausch (A→B→C→A), Gamification (Badges, Level, XP, CO₂-Zähler), Mystery-Swap, Kiez-Events.
 Volle Projektinfos: `swapd-projektwissen.md` im claude.ai-Projekt „Swap'd Appp“.
 
-## 4b. Abo-Modelle & Boosts (entschieden 2026-12-02, noch nicht gebaut) ⭐
+## 4b. Abo-Modelle & Boosts (entschieden 2026-12-02, gebaut 2026-12-02) ⭐
 
 Freemium. **Einstellen, Matchen und Chatten bleiben immer gratis.** Bezahlt wird per **Fake-Checkout** („Demo – no real money“). Echte Zahlung gibt es nicht, GitHub Pages ist statisch.
 
@@ -252,13 +259,14 @@ src/
   components/ui/ # shadcn-artige Basis (Button, Badge, Card, Input, Chip, Skeleton) im CD
   components/swipe/ # SwipeDeck (Drag per Pointer Events), SwipeCard, MatchOverlay, DeckEmpty
   components/map/   # ListingMap (Leaflet, per React.lazy nachgeladen)
-  screens/       # Swipe, Explore (Map | List), Listing, NewListing, Chats, Chat, Profile, EditProfile, User (fremdes Profil)
+  components/plans/ # Abo & Boosts: PlanBadge/PlusMark, LockedOverlay/UpsellSheet, CheckoutSheet, PlanSuccessOverlay, ProfilePlanCard, LikedYourStuff, BoostBar/BoostSheet
+  screens/       # Swipe, Explore (Map | List), Listing, NewListing, Chats, Chat, Profile, EditProfile, User (fremdes Profil), Plus (Paywall), Likes (Premium)
   hooks/         # useAsync (Lade-/Fehlerzustand), useReducedMotion
-  lib/           # format, geo (Haversine, Pin-Verrauschung, Radius-Stufen), geocode (Nominatim), Level/XP, Foto
+  lib/           # format, geo (Haversine, Pin-Verrauschung, Radius-Stufen), geocode (Nominatim), Level/XP, Foto, plans (Preise, Paywall-Texte, Countdown)
 ```
 
 - CD-Farben/Radien/Schriften stehen in `tailwind.config.js`. Die Tailwind-Standardfarben sind **bewusst entfernt** → nur CD-Farben nutzbar. Pop-Effekt = Klasse `pop`.
-- Routing: React Router 6. Bottom-Nav: **Swipe** (`/`) · **Explore** (`/explore`, `?view=map` für die Karte, `/map` leitet dorthin um) · (+) · Chats · Profile.
+- Routing: React Router 6. Bottom-Nav: **Swipe** (`/`) · **Explore** (`/explore`, `?view=map` für die Karte, `/map` leitet dorthin um) · (+) · Chats · Profile. Ohne Nav: `/plus?from=…` (Paywall), `/likes` (nur Premium).
 - Explore-Filter (Typ, Kategorie, Suche, Radius) stehen in der URL (`type`, `cat`, `q`, `r`) und gelten für Karte **und** Liste.
 - Swipe: keine Animations-Lib, nur Pointer Events + CSS. Pfeiltasten ←/→, Backspace = Undo. `prefers-reduced-motion` → Überblenden statt Fliegen.
 - Karte: Marker sind `L.divIcon` mit CSS (`index.css`), **keine Marker-PNGs** → kein Ärger mit dem GitHub-Pages-Unterpfad. Pins: Offering = Pink, Looking for = Ink-Outline, gematcht = Grün. Überlappende Pins (je nach Zoom, < 30 px Abstand) werden zu einem **Sammel-Pin mit Anzahl** zusammengefasst, Klick → Liste aller Inserate darin (eigene Gruppierung in `ListingMap.tsx`, kein Plugin). Typ-Filter: Karte startet mit **Offering**, Liste mit **All**. Kacheln = OSM-Standard, per CSS-Filter entsättigt (CARTO Positron braucht inzwischen einen API-Key). Für echten Betrieb mit viel Traffic: Kachel-Anbieter mit Key (z. B. MapTiler), OSM-Kachelregeln beachten.
@@ -283,6 +291,10 @@ src/
   Nächste Schritte: echte Fotos für Demo-Inserate · Matches-Liste (z. B. im Chats-Tab) · Adressen im Profil verwalten (umbenennen/löschen) · Kachel-Anbieter mit Key vor echtem Launch.
 
 - **2026-12-02:** Abo-Modelle entschieden (Abschnitt 4b): Free (15 Swipes/Tag, Explore-Teaser) · swap'd+ 2,99 € (Recommended, ∞ Swipes, volles Explore, 8 Boosts/Monat) · swap'd Premium 5,99 € (zusätzlich ∞ Boosts + „See who liked your stuff“, Gold-Look als CD-Ausnahme). Boosts einzeln 0,99 € / 5 für 2,99 €. Fake-Checkout. Noch nicht gebaut.
+
+- **2026-12-02:** **Abo-System gebaut** (Abschnitt 4b, 8 Phasen = 8 Commits): Pläne + Gating im Mock-Adapter (Swipe-Limit, Explore-Teaser, Likes, Boosts) inkl. Supabase-Stubs + geplantem SQL (`subscriptions`, `boosts`, `purchases`, `swipe_counts`, View `user_plans`). Paywall `/plus` mit Fake-Checkout + Erfolgs-Overlay, Plan-Karte + Badges im Profil, Demo-Umschalter Free / + / Premium, „Out of swipes“ mit Countdown, Explore-Teaser (6 nächste, Karte geblurrt, Filter → Upsell), „Liked your stuff“ im Chats-Tab + `/likes` mit „Like back“, Boosts (Button + Sheet auf eigenem Inserat, „Boosted“-Tag, Sortierung nach vorn, Rakete im Profil). Alle 7 Flows im Browser durchgeklickt.
+  Selbst entschieden (README war offen): Abo-Boosts zählen **pro Monat ab Abo-Start, auch beim Jahresabo** (8/Monat) · Planwechsel ersetzt das Abo sofort, der Boost-Monat startet neu · aktive Abos verlängern sich im Mock automatisch, gekündigte laufen aus · Seed-Boost (Sophies Schreibtisch) wird im Mock immer relativ zu „jetzt“ verankert (sonst wäre er abgelaufen) · „Liked your stuff (N)“ zählt **Personen**, nicht Likes · Free-Teaser zeigt alle Typen (Offering + Looking for), geboostete zuerst, dann nach Nähe · Explore liefert eigene Inserate nie mit · Boosten geht für jedes aktive eigene Inserat. Zusätzliche Felder: `Listing.boosted_until` (berechnet), `ReceivedLike.distance_km`, Fehlerklasse `ApiError` mit `code`. Neue Farbe `premium` (+ `light`/`dark`) und Utilities `foil`/`shine` + Button-Variante `premium` – nur für Premium-Elemente.
+  Nächste Schritte: echte Zahlung erst mit Backend (Stripe o. ä. per Supabase Edge Function + Webhook) · Ringtausch-Priorität bauen, sobald es Ringtausch gibt.
 
 ## 9. Offene Fragen
 
