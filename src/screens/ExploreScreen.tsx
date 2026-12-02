@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { useSearchParams } from 'react-router-dom'
-import { List, LocateFixed, Map as MapIcon, PackageOpen, RotateCcw, Search, X } from 'lucide-react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { List, LocateFixed, Lock, Map as MapIcon, PackageOpen, RotateCcw, Search, X } from 'lucide-react'
 import { api, CATEGORIES, type Category, type Listing, type ListingType } from '@/data'
 import { useAsync } from '@/hooks/useAsync'
 import { CATEGORY_LABEL } from '@/lib/format'
@@ -10,11 +10,14 @@ import { useCurrentUser } from '@/components/CurrentUser'
 import { useToast } from '@/components/Toast'
 import { EmptyState } from '@/components/EmptyState'
 import { RadiusChip, RadiusPicker } from '@/components/RadiusPicker'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Chip } from '@/components/ui/chip'
 import { Sheet } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { plusUrl } from '@/lib/plans'
+import { CategoryIcon } from '@/components/CategoryIcon'
+import { LockedOverlay, LockIcon, UpsellSheet } from '@/components/plans/Upsell'
 
 const ListingMap = lazy(() => import('@/components/map/ListingMap'))
 
@@ -109,10 +112,15 @@ export function ExploreScreen() {
     radius_km: radius,
     near: near ?? undefined,
   }
-  const { data: listings, loading, error, reload } = useAsync(
-    () => (me ? api.getListings(filter) : Promise.resolve(undefined)),
-    [me?.id, type, category, urlQuery, radius, near?.lat, near?.lng],
+  // Free: Adapter liefert nur den Teaser (die 6 nächsten), Filter werden dort ignoriert
+  const { data: explore, loading, error, reload } = useAsync(
+    () => (me ? api.getExploreListings(filter) : Promise.resolve(undefined)),
+    [me?.id, me?.plan, type, category, urlQuery, radius, near?.lat, near?.lng],
   )
+  const listings = explore?.listings
+  const locked = explore?.locked ?? me?.plan === 'free'
+  const [upsellOpen, setUpsellOpen] = useState(false)
+  const upsell = () => setUpsellOpen(true)
   const { data: matches } = useAsync(() => api.getMatches(), [])
 
   const visible = useMemo(() => listings?.filter((l) => l.user_id !== me?.id), [listings, me?.id])
@@ -166,7 +174,10 @@ export function ExploreScreen() {
   const header = (
     <header className={cn('pt-safe z-20 bg-surface/90 backdrop-blur', view === 'list' && 'sticky top-0')}>
       <div className="flex h-14 items-center justify-between gap-3 px-4">
-        <h1 className="text-2xl">Explore</h1>
+        <h1 className="flex items-center gap-1.5 text-2xl">
+          Explore
+          {locked && <Lock size={16} strokeWidth={2.5} className="text-ink-muted" aria-label="Preview" />}
+        </h1>
         <Segment
           label="View"
           className="w-44"
@@ -178,11 +189,11 @@ export function ExploreScreen() {
           ]}
         />
       </div>
-      <div className="space-y-3 px-4 pb-3">
+      <div className={cn('space-y-3 px-4 pb-3', locked && 'opacity-60')}>
         <Segment
           label="Type"
           value={type}
-          onChange={(v) => setParam('type', v === defaultType ? null : v)}
+          onChange={(v) => (locked ? upsell() : setParam('type', v === defaultType ? null : v))}
           options={[
             { value: 'all', label: 'All' },
             { value: 'offer', label: 'Offering' },
@@ -191,10 +202,17 @@ export function ExploreScreen() {
         />
         <div className="flex gap-2">
           <div className="relative min-w-0 flex-1">
-            <Search size={18} strokeWidth={2} className="absolute left-4 top-1/2 -translate-y-1/2 text-ink-muted" />
+            {locked ? (
+              <Lock size={16} strokeWidth={2.5} className="absolute left-4 top-1/2 -translate-y-1/2 text-ink-muted" />
+            ) : (
+              <Search size={18} strokeWidth={2} className="absolute left-4 top-1/2 -translate-y-1/2 text-ink-muted" />
+            )}
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              readOnly={locked}
+              onClick={locked ? upsell : undefined}
+              onKeyDown={locked ? (e) => e.key === 'Enter' && upsell() : undefined}
               placeholder="Search your Kiez…"
               aria-label="Search"
               className="h-11 w-full rounded-full border-2 border-line bg-white pl-11 pr-9 outline-none focus:border-ink"
@@ -210,14 +228,14 @@ export function ExploreScreen() {
             )}
           </div>
           <div className="flex items-center">
-            <RadiusChip km={radius} onClick={() => setRadiusOpen(true)} />
+            <RadiusChip km={radius} onClick={() => (locked ? upsell() : setRadiusOpen(true))} />
           </div>
         </div>
       </div>
-      <div className="no-scrollbar flex gap-2 overflow-x-auto px-4 pb-3">
-        <Chip active={!category} onClick={() => setParam('cat', null)}>All</Chip>
+      <div className={cn('no-scrollbar flex gap-2 overflow-x-auto px-4 pb-3', locked && 'opacity-60')}>
+        <Chip active={!category} onClick={() => (locked ? upsell() : setParam('cat', null))}>All</Chip>
         {CATEGORIES.map((c) => (
-          <Chip key={c} active={category === c} onClick={() => setParam('cat', category === c ? null : c)}>
+          <Chip key={c} active={category === c} onClick={() => (locked ? upsell() : setParam('cat', category === c ? null : c))}>
             {CATEGORY_LABEL[c]}
           </Chip>
         ))}
@@ -226,16 +244,19 @@ export function ExploreScreen() {
   )
 
   const radiusSheet = (
-    <Sheet open={radiusOpen} onClose={() => setRadiusOpen(false)} title="Radius">
-      <p className="mb-4 text-sm text-ink-muted">Show stuff up to this far from {near ? 'your location' : (me?.district ?? 'you')}.</p>
-      <RadiusPicker
-        value={radius}
-        onChange={(km) => {
-          setParam('r', String(km))
-          setRadiusOpen(false)
-        }}
-      />
-    </Sheet>
+    <>
+      <UpsellSheet open={upsellOpen} onClose={() => setUpsellOpen(false)} from="explore" />
+      <Sheet open={radiusOpen} onClose={() => setRadiusOpen(false)} title="Radius">
+        <p className="mb-4 text-sm text-ink-muted">Show stuff up to this far from {near ? 'your location' : (me?.district ?? 'you')}.</p>
+        <RadiusPicker
+          value={radius}
+          onChange={(km) => {
+            setParam('r', String(km))
+            setRadiusOpen(false)
+          }}
+        />
+      </Sheet>
+    </>
   )
 
   const errorState = (
@@ -267,6 +288,7 @@ export function ExploreScreen() {
           ) : visible && visible.length > 0 ? (
             <div className={cn('grid grid-cols-2 gap-3 transition-opacity', loading && 'opacity-60')}>
               {visible.map((l) => <ListingCard key={l.id} listing={l} me={me} />)}
+              {locked && <TeaserLock hidden={explore?.hidden_count ?? 0} />}
             </div>
           ) : (
             <EmptyState
@@ -292,19 +314,30 @@ export function ExploreScreen() {
           <Skeleton className="h-full w-full rounded-none" />
         ) : (
           <Suspense fallback={<Skeleton className="h-full w-full rounded-none" />}>
-            <ListingMap
-              listings={visible ?? []}
-              center={center}
-              radiusKm={radius}
-              matchedIds={matchedIds}
-              selectedIds={selectedIds}
-              onSelect={setSelected}
-            />
+            <div className={cn('h-full w-full', locked && 'pointer-events-none select-none blur-[3px]')} aria-hidden={locked}>
+              <ListingMap
+                listings={visible ?? []}
+                center={center}
+                radiusKm={radius}
+                matchedIds={matchedIds}
+                selectedIds={selectedIds}
+                onSelect={setSelected}
+              />
+            </div>
           </Suspense>
         )}
 
+        {locked && !error && (
+          <LockedOverlay
+            from="explore"
+            title="The map is a swap’d+ thing"
+            text="See every swap around you, with search and filters."
+            cta="Unlock Explore"
+          />
+        )}
+
         {/* Overlays über der Karte (z-index über den Leaflet-Panes) */}
-        {!error && (
+        {!error && !locked && (
           <>
             <button
               onClick={toggleMyLocation}
@@ -375,5 +408,33 @@ export function ExploreScreen() {
       </div>
       {radiusSheet}
     </div>
+  )
+}
+
+/** Free-Teaser: geblurrte Platzhalter (keine echten Daten!) + Karte "Unlock Explore". */
+function TeaserLock({ hidden }: { hidden: number }) {
+  const fake = ['books', 'plants', 'electronics', 'clothes'] as const
+  return (
+    <>
+      {fake.map((c, i) => (
+        <div key={c} aria-hidden className="pointer-events-none select-none overflow-hidden rounded-md border border-line bg-white blur-[5px]">
+          <div className={cn('flex aspect-square items-center justify-center', i % 3 === 1 ? 'bg-green-tint text-ink' : 'bg-pink-tint text-pink')}>
+            <CategoryIcon category={c} size={40} />
+          </div>
+          <div className="space-y-2 p-3">
+            <div className="h-3.5 w-4/5 rounded-full bg-ink/15" />
+            <div className="h-3 w-1/2 rounded-full bg-ink/10" />
+          </div>
+        </div>
+      ))}
+      <div className="col-span-2 rounded-md border-2 border-ink bg-white p-5 text-center shadow-pop">
+        <LockIcon />
+        <h2 className="mt-3 text-xl">{hidden > 0 ? `+${hidden} more swaps around you` : 'There’s more around you'}</h2>
+        <p className="mt-1 text-sm text-ink-muted">You’re seeing the 6 nearest. Search, filters and the map come with swap’d+.</p>
+        <Link to={plusUrl('explore')} className={cn(buttonVariants(), 'mt-4 w-full')}>
+          Unlock Explore
+        </Link>
+      </div>
+    </>
   )
 }

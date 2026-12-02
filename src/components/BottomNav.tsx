@@ -1,5 +1,6 @@
 import { NavLink, useNavigate } from 'react-router-dom'
-import { Compass, Layers, MessageCircle, Plus, User } from 'lucide-react'
+import { Compass, Layers, Lock, MessageCircle, Plus, User } from 'lucide-react'
+import { useCurrentUser } from './CurrentUser'
 import { cn } from '@/lib/utils'
 
 const item = ({ isActive }: { isActive: boolean }) =>
@@ -10,6 +11,8 @@ const item = ({ isActive }: { isActive: boolean }) =>
 
 export function BottomNav() {
   const navigate = useNavigate()
+  const { me } = useCurrentUser()
+  const exploreLocked = me?.plan === 'free'
   return (
     <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-line bg-white">
       <div className="mx-auto flex h-16 max-w-lg items-start">
@@ -17,7 +20,15 @@ export function BottomNav() {
           <Layers size={24} strokeWidth={2} /> Swipe
         </NavLink>
         <NavLink to="/explore" className={item}>
-          <Compass size={24} strokeWidth={2} /> Explore
+          <span className="relative">
+            <Compass size={24} strokeWidth={2} />
+            {exploreLocked && (
+              <span className="absolute -right-1.5 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-ink text-white" aria-label="Preview">
+                <Lock size={9} strokeWidth={3} />
+              </span>
+            )}
+          </span>
+          Explore
         </NavLink>
         <div className="flex flex-1 justify-center">
           <button
