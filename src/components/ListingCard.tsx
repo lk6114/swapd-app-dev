@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { ChevronRight, MapPin } from 'lucide-react'
+import { ChevronRight, MapPin, Rocket } from 'lucide-react'
 import type { Listing, User } from '@/data'
 import { distanceKm, formatDistance } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -7,6 +7,30 @@ import { ListingPhoto } from './ListingPhoto'
 import { TypeBadge } from './TypeBadge'
 import { Avatar } from './Avatar'
 import { Skeleton } from './ui/skeleton'
+import { Badge } from './ui/badge'
+
+const isBoosted = (l: Listing) => !!l.boosted_until && new Date(l.boosted_until).getTime() > Date.now()
+
+/** "Boosted"-Tag auf fremden Inseraten. Bei eigenen nur ein kleines Raketen-Icon. */
+export function BoostedTag({ listing, mine, className }: { listing: Listing; mine?: boolean; className?: string }) {
+  if (!isBoosted(listing)) return null
+  if (mine) {
+    return (
+      <span
+        className={cn('flex h-7 w-7 items-center justify-center rounded-full border border-white/60 bg-ink text-white', className)}
+        aria-label="Boosted"
+        title="Boosted"
+      >
+        <Rocket size={14} strokeWidth={2.25} />
+      </span>
+    )
+  }
+  return (
+    <Badge variant="ink" className={className}>
+      <Rocket size={12} strokeWidth={2.25} /> Boosted
+    </Badge>
+  )
+}
 
 /** "1.2 km · Vaihingen" – nie die genaue Adresse. Bei eigenen Inseraten nur der Stadtteil. */
 export function placeLabel(listing: Listing, me?: User | null) {
@@ -24,6 +48,7 @@ export function ListingCard({ listing, me }: { listing: Listing; me?: User | nul
       <div className="relative">
         <ListingPhoto listing={listing} className="aspect-square w-full" />
         <TypeBadge type={listing.type} className="absolute left-2 top-2 border border-white/60" />
+        <BoostedTag listing={listing} mine={!!me && listing.user_id === me.id} className="absolute right-2 top-2" />
       </div>
       <div className="p-3">
         <p className="line-clamp-2 text-sm font-bold leading-snug">{listing.title}</p>
@@ -63,7 +88,10 @@ export function ListingRow({
         iconSize={plain ? 26 : 32}
       />
       <div className="min-w-0 flex-1">
-        <TypeBadge type={listing.type} />
+        <div className="flex flex-wrap gap-1">
+          <TypeBadge type={listing.type} />
+          <BoostedTag listing={listing} />
+        </div>
         <p className="mt-1 truncate font-bold">{listing.title}</p>
         <p className="mt-0.5 flex items-center gap-1 text-xs text-ink-muted">
           <MapPin size={12} strokeWidth={2} className="shrink-0" />

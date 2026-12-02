@@ -1,4 +1,4 @@
-import { MapPin, Sparkles } from 'lucide-react'
+import { MapPin, Rocket, Sparkles } from 'lucide-react'
 import type { Listing } from '@/data'
 import { CATEGORY_LABEL, CONDITION_LABEL, formatDistance } from '@/lib/format'
 import { ListingPhoto } from '../ListingPhoto'
@@ -15,6 +15,11 @@ export function SwipeCard({ listing, like = 0, pass = 0 }: { listing: Listing; l
       <div className="relative min-h-0 flex-1">
         <ListingPhoto listing={listing} className="h-full w-full" iconSize={96} />
         <div className="absolute left-3 top-3 flex flex-wrap gap-1.5">
+          {listing.boosted_until && (
+            <Badge variant="ink">
+              <Rocket size={12} strokeWidth={2.25} /> Boosted
+            </Badge>
+          )}
           <Badge variant="neutral" className="border-ink/20">{CATEGORY_LABEL[listing.category]}</Badge>
           {listing.matches_my_search && (
             <Badge variant="search" className="border border-ink/20">

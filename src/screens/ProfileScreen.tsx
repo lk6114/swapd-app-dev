@@ -135,7 +135,7 @@ export function ProfileScreen() {
             </div>
           ) : listings?.length ? (
             <div className="grid grid-cols-2 gap-3">
-              {listings.map((l) => <ListingCard key={l.id} listing={l} />)}
+              {listings.map((l) => <ListingCard key={l.id} listing={l} me={me} />)}
             </div>
           ) : (
             <EmptyState icon={<PackageOpen size={28} />} title="No listings yet" text="Post your first one and earn XP." />

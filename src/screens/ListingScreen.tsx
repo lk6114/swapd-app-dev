@@ -16,16 +16,17 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
+import { BoostBar } from '@/components/plans/BoostBar'
 
 export function ListingScreen() {
   const { id = '' } = useParams()
   const navigate = useNavigate()
   const toast = useToast()
   const { me } = useCurrentUser()
-  const { data: listing, loading } = useAsync(() => api.getListing(id), [id])
+  const { data: listing, loading, reload } = useAsync(() => api.getListing(id), [id])
   const [starting, setStarting] = useState(false)
 
-  if (loading) {
+  if (loading && !listing) {
     return (
       <>
         <ScreenHeader back />
@@ -63,7 +64,7 @@ export function ListingScreen() {
   }
 
   return (
-    <div className="pb-28">
+    <div className="pb-36">
       <ScreenHeader back />
       <ListingPhoto listing={listing} className="aspect-square w-full" iconSize={80} />
 
@@ -111,9 +112,7 @@ export function ListingScreen() {
       <div className="pb-safe fixed inset-x-0 bottom-0 z-20 border-t border-line bg-white/95 backdrop-blur">
         <div className="mx-auto max-w-lg p-4">
           {isMine ? (
-            <Link to="/profile" className="block text-center font-bold text-ink-muted">
-              This is your listing
-            </Link>
+            me && <BoostBar listing={listing} plan={me.plan} onBoosted={reload} />
           ) : (
             <Button size="lg" className="w-full" onClick={requestSwap} disabled={starting}>
               <Repeat2 size={22} strokeWidth={2.25} />
