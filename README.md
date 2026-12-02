@@ -123,6 +123,78 @@ export interface DataAdapter {
 Später (USP): Swipe-to-Swap, Smart Matching, Ringtausch (A→B→C→A), Gamification (Badges, Level, XP, CO₂-Zähler), Mystery-Swap, Kiez-Events.
 Volle Projektinfos: `swapd-projektwissen.md` im claude.ai-Projekt „Swap'd Appp“.
 
+## 4b. Abo-Modelle & Boosts (entschieden 2026-12-02, noch nicht gebaut) ⭐
+
+Freemium. **Einstellen, Matchen und Chatten bleiben immer gratis.** Bezahlt wird per **Fake-Checkout** („Demo – no real money“). Echte Zahlung gibt es nicht, GitHub Pages ist statisch.
+
+### Pläne
+
+| | Free | **swap'd+** | **swap'd Premium** |
+|---|---|---|---|
+| Preis Monat / Jahr | 0 € | 2,99 € / 29,99 € | 5,99 € / 59,99 € |
+| Swipes | **15 / Tag** | unbegrenzt | unbegrenzt |
+| Explore (Liste, Karte, Suche, Filter) | **Teaser:** nur die 6 nächsten Inserate | voll | voll |
+| Boosts inklusive | – | **8 / Monat** | **unbegrenzt** |
+| See who liked your stuff | nur Anzahl, geblurrt | nur Anzahl, geblurrt | ✓ |
+| Badge am Namen | – | swap'd+ (Ink, pinkes „+“) | Premium (Gold, shiny) |
+| Ringtausch-Priorität | – | „coming soon“ (nur Text) | „coming soon“ |
+| Paywall-Label | – | **„Recommended“** | – |
+
+- **Boosts einzeln** (für alle): 1 Boost = 0,99 €, 5 Boosts = 2,99 €. Gekaufte verfallen nie. Abo-Boosts verfallen am Periodenende und werden **zuerst** verbraucht.
+- **Boost-Regel:** Ein Boost läuft **24 h**, max. **1 aktiver Boost pro Inserat** (auch bei Premium), danach sofort neu boostbar. Geboostete Inserate stehen in Swipe-Deck und Explore anderer User **vorne** (innerhalb des Radius) und bekommen einen kleinen „Boosted“-Tag.
+- **Swipe-Limit:** zählt Swipe-Aktionen (Like + Pass) pro Kalendertag, Reset um Mitternacht (lokal). **Undo gibt einen Swipe zurück.**
+- **Kündigen:** Status `cancelled`, Abo läuft bis `renews_at` weiter. Danach Free. Wechsel zwischen + und Premium sofort.
+- Werbefrei ist gestrichen, weil Free keine Werbung hat.
+
+### Touchpoints im Layout (kein eigener Tab)
+
+| Wo | Was |
+|---|---|
+| **`/plus`** (neu, PlainLayout) | Paywall: 3 Plan-Karten (Free = „Current“, **swap'd+ mit Pill „Recommended“** + pinkem Rahmen, **Premium im Gold-Look**), Vergleichstabelle, Toggle Monthly / Yearly („2 months free“), Pop-Button. Query `?from=swipes\|explore\|likes\|boost\|profile` passt Headline an und wählt vor (`likes` → Premium, sonst +). Footer: „Demo – no real money. Cancel anytime.“ |
+| Checkout | `Sheet`: Plan, Zeitraum, Preis, Button „Pay (demo)“ → 1 s Laden → Erfolgs-Overlay (wie `MatchOverlay`). Premium-Overlay mit Gold-Shine |
+| **Swipe** | Free: Chip „N left“ im Header, **erst ab ≤ 5 übrig** (Header ist sonst zu voll). Bei 0 statt Deck die Karte **„Out of swipes“** mit Countdown bis Mitternacht, CTA „Get unlimited swipes“ → `/plus?from=swipes`, zweiter Button „Post a listing“ |
+| **Explore** (Free) | Tab bleibt in der Nav, mit kleinem Schloss. **Liste:** 6 nächste Inserate, darunter geblurrte Platzhalter-Karten + Karte „Unlock Explore“. **Karte:** geblurrt, nicht bedienbar, Overlay mit CTA. **Suche, Typ-, Kategorie- und Radius-Filter** gesperrt → Tipp öffnet Upsell → `/plus?from=explore` |
+| **Chats-Tab** | Ganz oben Reihe **„Liked your stuff (N)“** mit runden Avataren. Premium: echte Avatare → `/likes`. Free und +: **neutrale geblurrte Platzhalter** (keine echten Fotos!) + Anzahl → `/plus?from=likes` |
+| **`/likes`** (neu, nur Premium) | Pro Person: Avatar, Name, Rating, Entfernung, „liked your {Item}“, darunter deren aktive Offering-Inserate als Mini-Karten mit „Like back“ → `api.recordSwipe(id, 'like')` → Match-Overlay (+25 XP) wie im Swipe |
+| **Profil** | Plan-Karte unter der XP-Karte. Free: Upsell (Ink-Karte, pinkes „+“). Abo: Plan, „renews …“ / „ends …“, Boosts übrig (z. B. „5 / 8“ oder „∞“), Button „Manage“ → `/plus` (Wechseln, Kündigen). Badge neben dem Namen |
+| Fremdes Profil `/users/:id` | Badge neben dem Namen |
+| **Eigenes Inserat** | Statt „This is your listing“: Pop-Button **„Boost this listing“** + Hinweis „N boosts left“. Aktiv: „Boosted · 18 h left“ (disabled). Ohne Guthaben → **Boost-Sheet**: 1 für 0,99 € / 5 für 2,99 € (Fake-Kauf) oder „Get 8 boosts every month with swap'd+“ |
+| Eigene Inserate im Profil | kleines Raketen-Icon bei aktivem Boost |
+| Demo-Hilfe | Neben „Reset demo“: Umschalter **Free / + / Premium** (setzt Abo sofort, nur Mock) |
+
+### Daten (Adapter-Pattern bleibt!)
+
+- **Gating gehört in den Adapter**, nicht nur in die UI. Die UI liest nur Plan und Flags. Später in Supabase per RPC / Edge Function erzwingen (RLS kann keine Mengen begrenzen).
+- `types.ts`: `PLANS` (id `free|plus|premium`, Preise in **Cent**, `swipes_per_day` (`null` = unbegrenzt), `boosts_per_period` (`null` = unbegrenzt), `explore_full`, `see_likes`), `BOOST_PACKS` (`{ id, qty, price_cents }`), Typen `Subscription`, `Boost`, `Purchase`, `SwipeQuota`, `ReceivedLike`, `BoostBalance`.
+- Neue Tabellen: `subscriptions` (id, user_id, plan `plus|premium`, period `month|year`, status `active|cancelled`, started_at, renews_at, cancelled_at), `boosts` (id, listing_id, user_id, source `plan|purchase`, starts_at, ends_at), `purchases` (id, user_id, product, price_cents, created_at, nur Fake-Log). `users.boost_credits` = gekaufte Boosts. `User.plan` (`free|plus|premium`) kommt als berechnetes Feld mit (für Badges).
+- Neue Adapter-Methoden:
+  - `getSubscription()` → `Subscription | null`
+  - `subscribe(plan, period)` → `{ subscription, purchase }`
+  - `cancelSubscription()` → `Subscription`
+  - `getSwipeQuota()` → `{ used, limit: number | null, resets_at }`
+  - `getExploreListings(filter)` → `{ listings, locked: boolean, hidden_count }`. Free: 6 nächste, Filter ignoriert. `getListings` bleibt für Profil & Co. unverändert
+  - `getReceivedLikes()` → Premium: `ReceivedLike[]` (user, liked_listings, their_offers, created_at). Sonst nur `{ count }`, **ohne User-Daten**
+  - `getBoostBalance()` → `{ plan_left: number | null, purchased }`
+  - `buyBoosts(packId)` → `{ balance, purchase }`
+  - `boostListing(listingId)` → `Boost` (Fehler, wenn schon aktiv oder kein Guthaben)
+  - `setDemoPlan?(plan)` (nur Mock)
+- `recordSwipe` wirft bei leerem Kontingent einen Fehler mit `code: 'limit_reached'`. `undoLastSwipe` gibt einen Swipe zurück. `getSwipeDeck` sortiert aktive Boosts nach vorn (vor „On your list“).
+- Received Likes = Likes anderer auf meine aktiven Inserate, mit denen ich noch kein Match habe. Demo: Jonas, Nina, Kai, Luca → 4 Likes.
+- Seed: Mika (User 1) startet **Free**. Ein paar andere User bekommen Pläne für die Badges (z. B. Lea Premium, Jonas +). Ein Demo-Inserat von jemand anderem ist geboostet.
+- Mock: alles im localStorage-Overlay, „Reset demo“ setzt alles zurück. Swipe-Zähler pro Datum.
+
+### Bau-Reihenfolge (je Phase Typecheck + Build grün, dann Commit)
+
+1. Daten: Typen, `PLANS`, Mock-Adapter, Seed, Supabase-Stubs + geplantes SQL
+2. CD-Bausteine: Premium-Tokens, `foil`/`shine`-Utilities, `PlanBadge`, `LockedOverlay` / Upsell-Sheet
+3. `/plus` + Checkout + Erfolgs-Overlay
+4. Profil: Plan-Karte, Badges (Profil + `/users/:id`), Manage/Kündigen, Demo-Umschalter
+5. Swipe-Limit: Chip + „Out of swipes“
+6. Explore-Teaser (Liste + Karte + gesperrte Filter)
+7. Likes: Reihe im Chats-Tab + `/likes` mit „Like back“
+8. Boosts: Button auf eigenem Inserat, Boost-Sheet, Sortierung, „Boosted“-Tag, Icon im Profil
+9. README-Log, finaler Build, alle Flows im Browser durchklicken
+
 ## 5. Corporate Design (verbindlich)
 
 Gamified, frisch, selbstbewusst. Knallig aber kontrolliert, **nicht girly**.
@@ -140,6 +212,13 @@ Gamified, frisch, selbstbewusst. Knallig aber kontrolliert, **nicht girly**.
 | `surface` | `#FAFAF7` | App-Hintergrund |
 
 - **Verboten:** Pink + Grün als große Vollflächen nebeneinander · weiße Schrift auf Grün · Neon · Verläufe · Pastell-Rosa als Hauptfarbe.
+- **Ausnahme swap'd Premium (bewusster CD-Bruch, entschieden 2026-12-02):** Premium darf als einziges Element **Verlauf + Glanz** haben. Eigener Gold-Ton, bewusst **anders als XP Gold** (`#FFC83D` bleibt nur für Belohnungen):
+  - Tokens: `premium` `#C9A24A` (Antik-Gold) · `premium-light` `#F2DC9B` · `premium-dark` `#8C6A1E`
+  - `foil` = `linear-gradient(135deg, #8C6A1E 0%, #F2DC9B 45%, #C9A24A 60%, #8C6A1E 100%)`, Schrift darauf **Ink**
+  - `shine` = diagonaler Lichtstreifen (weiß, max. 35 % Deckkraft), läuft alle ~4 s einmal drüber. Bei `prefers-reduced-motion` aus
+  - Premium-Flächen = **Ink-Hintergrund mit Gold-Schrift / Gold-Rahmen** (Kontrast `#C9A24A` auf Ink ≈ 7:1)
+  - **Nur hier:** Premium-Karte auf `/plus`, Premium-CTA, Premium-Badge, Premium-Erfolgs-Overlay, Plan-Karte im Profil bei Premium. Sonst nirgends
+- **swap'd+-Look:** Ink + pinkes „+“ (wie Logo-Apostroph), Pill „Recommended“ = Pink mit weißer Schrift. Boost-Icon = **Rakete** (Lucide `Rocket`), ⚡ bleibt XP.
 - **Typo:** Bricolage Grotesque (Headlines, Zahlen, XP, Logo) · DM Sans (Text & UI) – Google Fonts.
 - **Pop-Button:** harter Schatten `0 4px 0 #1C1A2B`, beim Drücken einsinken (`translateY(4px)`, Schatten 0).
 - **Radien:** 8 / 16 / 24 / Pill. Badges = Pills. XP-Balken grün auf Green Tint.
@@ -202,6 +281,8 @@ src/
 - **2026-11-26:** User-Rating funktional: `rating_avg`/`rating_count` werden aus `reviews` berechnet (41 Testbewertungen in test.json, z. B. Lea 5.0, Kai 3.5, Ben 2.0). Neues öffentliches Profil `/users/:id` mit „Rate“ (Sterne + Text, +5 XP) und „Report“ (Grund + Details, neue Tabelle `reports`). Chat-Header und Owner-Karte führen zum Profil.
 - **2026-11-26:** Profil-Einstellungen: Name, Profilfoto (+10 XP beim ersten Mal) und Bio änderbar über „Edit“ im Profil.
   Nächste Schritte: echte Fotos für Demo-Inserate · Matches-Liste (z. B. im Chats-Tab) · Adressen im Profil verwalten (umbenennen/löschen) · Kachel-Anbieter mit Key vor echtem Launch.
+
+- **2026-12-02:** Abo-Modelle entschieden (Abschnitt 4b): Free (15 Swipes/Tag, Explore-Teaser) · swap'd+ 2,99 € (Recommended, ∞ Swipes, volles Explore, 8 Boosts/Monat) · swap'd Premium 5,99 € (zusätzlich ∞ Boosts + „See who liked your stuff“, Gold-Look als CD-Ausnahme). Boosts einzeln 0,99 € / 5 für 2,99 €. Fake-Checkout. Noch nicht gebaut.
 
 ## 9. Offene Fragen
 
