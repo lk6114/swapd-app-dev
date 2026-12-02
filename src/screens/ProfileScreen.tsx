@@ -10,6 +10,10 @@ import { ListingCard, ListingCardSkeleton } from '@/components/ListingCard'
 import { EmptyState } from '@/components/EmptyState'
 import { ReviewCard } from '@/components/ReviewCard'
 import { useCurrentUser } from '@/components/CurrentUser'
+import { PlanBadge } from '@/components/plans/PlanBadge'
+import { ProfilePlanCard } from '@/components/plans/ProfilePlanCard'
+import { useToast } from '@/components/Toast'
+import type { PlanId } from '@/data'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { buttonVariants } from '@/components/ui/button'
@@ -17,7 +21,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
 export function ProfileScreen() {
-  const { me, loading: meLoading } = useCurrentUser()
+  const { me, loading: meLoading, refresh } = useCurrentUser()
+  const toast = useToast()
   const [tab, setTab] = useState<'listings' | 'reviews'>('listings')
   const { data: listings, loading: lLoading } = useAsync(
     () => (me ? api.getListings({ user_id: me.id }) : Promise.resolve([])),
@@ -32,6 +37,12 @@ export function ProfileScreen() {
     if (!confirm('Reset all demo data? Swipes, matches, chats and new listings will be gone.')) return
     await api.resetDemoData?.()
     location.reload()
+  }
+
+  async function demoPlan(plan: PlanId) {
+    await api.setDemoPlan?.(plan)
+    await refresh()
+    toast(`Demo: you’re on ${plan === 'free' ? 'Free' : plan === 'plus' ? 'swap’d+' : 'Premium'} now`)
   }
 
   if (meLoading || !me) {
@@ -61,7 +72,10 @@ export function ProfileScreen() {
         <div className="flex items-center gap-4">
           <Avatar user={me} size="lg" />
           <div className="min-w-0">
-            <h1 className="text-3xl">{me.name}</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-3xl">{me.name}</h1>
+              <PlanBadge plan={me.plan} />
+            </div>
             <p className="flex items-center gap-1 text-sm text-ink-muted">
               <MapPin size={14} strokeWidth={2} /> {me.district}
             </p>
@@ -82,6 +96,8 @@ export function ProfileScreen() {
             <Badge variant="reward">🔁 First Swap</Badge>
           </div>
         </Card>
+
+        <ProfilePlanCard plan={me.plan} />
 
         <div className="grid grid-cols-3 gap-3 text-center">
           {[
@@ -141,7 +157,28 @@ export function ProfileScreen() {
           ))}
 
         {api.resetDemoData && (
-          <div className="pb-4 pt-8 text-center">
+          <div className="flex flex-col items-center gap-3 pb-4 pt-8">
+            {api.setDemoPlan && (
+              <div className="flex items-center gap-2 text-xs font-bold text-ink-muted/70">
+                Demo plan:
+                <div role="radiogroup" aria-label="Demo plan" className="flex gap-1">
+                  {(['free', 'plus', 'premium'] as const).map((p) => (
+                    <button
+                      key={p}
+                      role="radio"
+                      aria-checked={me.plan === p}
+                      onClick={() => demoPlan(p)}
+                      className={cn(
+                        'h-7 rounded-full border px-2.5',
+                        me.plan === p ? 'border-ink bg-ink text-white' : 'border-line bg-white text-ink-muted',
+                      )}
+                    >
+                      {p === 'free' ? 'Free' : p === 'plus' ? '+' : 'Premium'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <button onClick={resetDemo} className="text-xs font-bold text-ink-muted/70 underline-offset-4 hover:underline">
               Reset demo
             </button>

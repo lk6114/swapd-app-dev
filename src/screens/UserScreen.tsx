@@ -12,6 +12,7 @@ import { RateSheet } from '@/components/RateSheet'
 import { ReportSheet } from '@/components/ReportSheet'
 import { EmptyState } from '@/components/EmptyState'
 import { useCurrentUser } from '@/components/CurrentUser'
+import { PlanBadge } from '@/components/plans/PlanBadge'
 import { useToast } from '@/components/Toast'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -92,7 +93,10 @@ export function UserScreen() {
         <div className="flex items-center gap-4">
           <Avatar user={user} size="lg" />
           <div className="min-w-0">
-            <h1 className="text-3xl">{user.name}</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-3xl">{user.name}</h1>
+              <PlanBadge plan={user.plan} />
+            </div>
             <p className="flex items-center gap-1 text-sm text-ink-muted">
               <MapPin size={14} strokeWidth={2} /> {user.district}
             </p>
