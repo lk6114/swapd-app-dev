@@ -12,6 +12,7 @@ import { ProfileScreen } from '@/screens/ProfileScreen'
 import { UserScreen } from '@/screens/UserScreen'
 import { EditProfileScreen } from '@/screens/EditProfileScreen'
 import { PlusScreen } from '@/screens/PlusScreen'
+import { LikesScreen } from '@/screens/LikesScreen'
 
 export default function App() {
   return (
@@ -33,6 +34,7 @@ export default function App() {
               <Route path="/users/:id" element={<UserScreen />} />
               <Route path="/profile/edit" element={<EditProfileScreen />} />
               <Route path="/plus" element={<PlusScreen />} />
+              <Route path="/likes" element={<LikesScreen />} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

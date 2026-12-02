@@ -9,15 +9,18 @@ import { ListingPhoto } from '@/components/ListingPhoto'
 import { EmptyState } from '@/components/EmptyState'
 import { useCurrentUser } from '@/components/CurrentUser'
 import { Skeleton } from '@/components/ui/skeleton'
+import { LikedYourStuff } from '@/components/plans/LikedYourStuff'
 
 export function ChatsScreen() {
   const { me } = useCurrentUser()
   const { data: chats, loading } = useAsync(() => api.getChats())
+  const { data: likes } = useAsync(() => api.getReceivedLikes(), [me?.plan])
 
   return (
     <>
       <ScreenHeader title="Chats" />
       <main className="px-4">
+        {likes && <LikedYourStuff data={likes} />}
         {loading ? (
           <div className="space-y-3">
             {[0, 1, 2].map((i) => (
