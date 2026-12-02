@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Heart, RotateCcw, Undo2, X } from 'lucide-react'
-import { api, type Listing, type Match, type SwipeDirection } from '@/data'
+import { api, isApiError, type Listing, type Match, type SwipeDirection } from '@/data'
 import { useAsync } from '@/hooks/useAsync'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { Logo } from '@/components/Logo'
@@ -13,6 +13,8 @@ import { SwipeDeck } from '@/components/swipe/SwipeDeck'
 import { SwipeCardSkeleton } from '@/components/swipe/SwipeCard'
 import { DeckEmpty } from '@/components/swipe/DeckEmpty'
 import { MatchOverlay } from '@/components/swipe/MatchOverlay'
+import { OutOfSwipes } from '@/components/swipe/OutOfSwipes'
+import { plusUrl } from '@/lib/plans'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Sheet } from '@/components/ui/sheet'
@@ -31,6 +33,18 @@ export function SwipeScreen() {
     [me?.id, radius, includePassed],
   )
 
+  // Tageskontingent (Free: 15). Wird lokal mitgezählt, der Adapter erzwingt es.
+  const { data: quota, reload: reloadQuota, setData: setQuota } = useAsync(
+    () => (me ? api.getSwipeQuota() : Promise.resolve(undefined)),
+    [me?.id, me?.plan],
+  )
+  const left = quota && quota.limit !== null ? Math.max(0, quota.limit - quota.used) : null
+  const out = left === 0
+  const bumpQuota = useCallback(
+    (by: number) => setQuota((q) => q && { ...q, used: Math.max(0, q.used + by) }),
+    [setQuota],
+  )
+
   const [exiting, setExiting] = useState<{ id: string; dir: SwipeDirection } | null>(null)
   const [history, setHistory] = useState(0) // Swipes in dieser Session → Undo möglich
   const [pending, setPending] = useState(0)
@@ -43,7 +57,7 @@ export function SwipeScreen() {
   const swipe = useCallback(
     async (dir: SwipeDirection) => {
       const top = deck?.[0]
-      if (!top || exiting || match) return
+      if (!top || exiting || match || out) return
       setExiting({ id: top.id, dir })
       exitTimer.current = window.setTimeout(
         () => {
@@ -54,6 +68,7 @@ export function SwipeScreen() {
       )
       setHistory((h) => h + 1)
       setPending((p) => p + 1)
+      bumpQuota(1)
       try {
         const res = await api.recordSwipe(top.id, dir)
         if (res.match) {
@@ -61,15 +76,19 @@ export function SwipeScreen() {
           toast(`+${res.xp_earned} XP – it’s a match!`, 'reward')
           refresh()
         }
-      } catch {
-        toast('Couldn’t save that swipe. Try again.')
+      } catch (e) {
         setHistory((h) => h - 1)
         setDeck((d) => [top, ...(d ?? []).filter((x) => x.id !== top.id)])
+        if (isApiError(e, 'limit_reached')) reloadQuota()
+        else {
+          bumpQuota(-1)
+          toast('Couldn’t save that swipe. Try again.')
+        }
       } finally {
         setPending((p) => p - 1)
       }
     },
-    [deck, exiting, match, reducedMotion, setDeck, toast, refresh],
+    [deck, exiting, match, out, reducedMotion, setDeck, toast, refresh, bumpQuota, reloadQuota],
   )
 
   const undo = useCallback(async () => {
@@ -77,12 +96,13 @@ export function SwipeScreen() {
     try {
       const listing = await api.undoLastSwipe()
       setHistory((h) => h - 1)
+      bumpQuota(-1) // Undo gibt einen Swipe zurück
       if (listing) setDeck((d) => [listing, ...(d ?? []).filter((x) => x.id !== listing.id)])
       refresh()
     } catch {
       toast('Couldn’t undo that one.')
     }
-  }, [history, pending, exiting, setDeck, refresh, toast])
+  }, [history, pending, exiting, setDeck, refresh, toast, bumpQuota])
 
   // Desktop: Pfeiltasten, Backspace = Undo
   useEffect(() => {
@@ -124,6 +144,16 @@ export function SwipeScreen() {
         <div className="flex h-14 items-center justify-between gap-2 px-4">
           <Logo />
           <div className="flex items-center gap-2">
+            {/* Zähler erst ab ≤ 5 übrig, sonst ist der Header zu voll */}
+            {left !== null && left <= 5 && (
+              <button
+                onClick={() => navigate(plusUrl('swipes'))}
+                aria-label={`${left} swipes left today. Get unlimited swipes`}
+                className="inline-flex h-9 items-center rounded-full bg-pink-tint px-3 text-sm font-bold text-pink"
+              >
+                {left} left
+              </button>
+            )}
             <RadiusChip km={radius} onClick={() => setRadiusOpen(true)} />
             {me && <Badge variant="reward" className="h-9 px-3 font-display text-sm">⚡ {me.xp} XP</Badge>}
           </div>
@@ -138,8 +168,10 @@ export function SwipeScreen() {
             text="Probably a hiccup. Give it another go."
             action={<Button onClick={reload}>Try again</Button>}
           />
-        ) : (loading && !deck) || !me ? (
+        ) : (loading && !deck) || !me || !quota ? (
           <SwipeCardSkeleton />
+        ) : out ? (
+          <OutOfSwipes resetsAt={quota.resets_at} onReset={reloadQuota} />
         ) : hasCards ? (
           <SwipeDeck items={deck!} exiting={exiting} reducedMotion={reducedMotion} onSwipe={swipe} onTap={tapCard} />
         ) : (
@@ -152,8 +184,8 @@ export function SwipeScreen() {
       </main>
 
       {/* Pop-Buttons */}
-      <div className={cn('flex h-20 shrink-0 items-center justify-center gap-5 pb-3 pt-2', !hasCards && !history && 'invisible')}>
-        {hasCards && (
+      <div className={cn('flex h-20 shrink-0 items-center justify-center gap-5 pb-3 pt-2', (!hasCards || out) && !history && 'invisible')}>
+        {hasCards && !out && (
           <button
             onClick={() => swipe('pass')}
             disabled={busy || !hasCards}
@@ -171,7 +203,7 @@ export function SwipeScreen() {
         >
           <Undo2 size={20} strokeWidth={2.25} />
         </button>
-        {hasCards && (
+        {hasCards && !out && (
           <button
             onClick={() => swipe('like')}
             disabled={busy || !hasCards}
