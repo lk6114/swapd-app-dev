@@ -8,7 +8,7 @@
  * - subscribeToMessages -> supabase.channel(...).on('postgres_changes', ...)
  * - Fotos -> Supabase Storage, photo_url = public URL
  *
- * Unten: Stubs für die Swipe- und Adress-Methoden mit dem geplanten SQL.
+ * Unten: Stubs für Swipe-, Adress-, Abo- und Boost-Methoden mit dem geplanten SQL.
  */
 import type { DataAdapter } from './types'
 
@@ -173,5 +173,155 @@ export const supabaseSwipeStubs: Pick<
   /* insert into reports (reporter_id, reported_user_id, reason, details) values (auth.uid(), ...) returning * */
   async reportUser() {
     return todo('reportUser')
+  },
+}
+
+/*
+ * -- SQL (Migration): Abo-Modelle & Boosts (README 4b) ------------------------
+ *
+ * Gating (Swipe-Limit, Explore-Teaser, Likes, Boosts) MUSS serverseitig passieren:
+ * RLS kann keine Mengen begrenzen → RPCs (security definer) bzw. Edge Functions.
+ * Plan-Grenzen (15 Swipes, 6 Teaser, 8 Boosts) als Konstanten in den RPCs – gleiche Werte wie PLANS in types.ts.
+ *
+ * create type plan_id as enum ('plus', 'premium');
+ * create type billing_period as enum ('month', 'year');
+ * create type subscription_status as enum ('active', 'cancelled');
+ *
+ * create table subscriptions (
+ *   id uuid primary key default gen_random_uuid(),
+ *   user_id uuid not null references users(id) on delete cascade,
+ *   plan plan_id not null,
+ *   period billing_period not null,
+ *   status subscription_status not null default 'active',
+ *   started_at timestamptz not null default now(),
+ *   renews_at timestamptz not null,
+ *   cancelled_at timestamptz
+ * );
+ * create index on subscriptions (user_id, started_at desc);
+ * alter table subscriptions enable row level security;
+ * create policy "see own subscription" on subscriptions for select using (user_id = auth.uid());
+ * -- insert/update NUR über RPC subscribe / cancel_subscription (später: Webhook vom Zahlungsanbieter)
+ *
+ * -- Aktueller Plan pro User (öffentlich, für Badges). Verlängerung übernimmt ein Cron-Job (pg_cron)
+ * create view user_plans as
+ *   select distinct on (user_id) user_id, plan
+ *   from subscriptions where renews_at > now()
+ *   order by user_id, started_at desc;
+ * -- users mit Plan: select u.*, coalesce(p.plan::text, 'free') as plan from users u left join user_plans p on p.user_id = u.id
+ *
+ * alter table users add column boost_credits int not null default 0 check (boost_credits >= 0);  -- gekaufte Boosts
+ *
+ * create type boost_source as enum ('plan', 'purchase');
+ * create table boosts (
+ *   id uuid primary key default gen_random_uuid(),
+ *   listing_id uuid not null references listings(id) on delete cascade,
+ *   user_id uuid not null references users(id) on delete cascade,
+ *   source boost_source not null,
+ *   starts_at timestamptz not null default now(),
+ *   ends_at timestamptz not null default now() + interval '24 hours'
+ * );
+ * create index on boosts (listing_id, ends_at);
+ * -- max. 1 aktiver Boost pro Inserat: Check im RPC boost_listing (Exclusion-Constraint mit tstzrange ginge auch:
+ * -- create extension btree_gist; alter table boosts add exclude using gist (listing_id with =, tstzrange(starts_at, ends_at) with &&);)
+ * alter table boosts enable row level security;
+ * create policy "boosts are public" on boosts for select using (true);   -- für den "Boosted"-Tag
+ *
+ * create table purchases (                          -- nur Fake-Log, kein echtes Geld
+ *   id uuid primary key default gen_random_uuid(),
+ *   user_id uuid not null references users(id) on delete cascade,
+ *   product text not null,                          -- 'plus_month', 'premium_year', 'boost_5' …
+ *   price_cents int not null,
+ *   created_at timestamptz not null default now()
+ * );
+ * alter table purchases enable row level security;
+ * create policy "see own purchases" on purchases for select using (user_id = auth.uid());
+ *
+ * -- Swipe-Limit: Swipes pro lokalem Kalendertag. Zeitzone kommt vom Client (z. B. 'Europe/Berlin').
+ * create table swipe_counts (
+ *   user_id uuid not null references users(id) on delete cascade,
+ *   day date not null,
+ *   used int not null default 0 check (used >= 0),
+ *   primary key (user_id, day)
+ * );
+ * -- record_swipe-RPC: vor dem Insert in swipes
+ * --   if plan = 'free' and (select used from swipe_counts where user_id = auth.uid() and day = :today) >= 15
+ * --   then raise exception using errcode = 'P0001', message = 'limit_reached';
+ * --   insert into swipe_counts values (auth.uid(), :today, 1) on conflict (user_id, day) do update set used = swipe_counts.used + 1;
+ * -- undo_last_swipe-RPC: update swipe_counts set used = greatest(used - 1, 0) where user_id = auth.uid() and day = :today;
+ */
+
+export const supabasePlanStubs: Pick<
+  DataAdapter,
+  | 'getSubscription'
+  | 'subscribe'
+  | 'cancelSubscription'
+  | 'getSwipeQuota'
+  | 'getExploreListings'
+  | 'getReceivedLikes'
+  | 'getBoostBalance'
+  | 'buyBoosts'
+  | 'boostListing'
+> = {
+  /* select * from subscriptions where user_id = auth.uid() and renews_at > now() order by started_at desc limit 1 */
+  async getSubscription() {
+    return todo('getSubscription')
+  },
+
+  /* RPC subscribe(plan, period) – Demo: Fake-Checkout. Später Edge Function + Webhook des Zahlungsanbieters.
+   * update subscriptions set renews_at = now() where user_id = auth.uid() and renews_at > now();  -- Wechsel sofort
+   * insert into subscriptions (user_id, plan, period, renews_at) values (auth.uid(), :plan, :period, now() + interval '1 :period') returning *;
+   * insert into purchases (user_id, product, price_cents) values (auth.uid(), :plan || '_' || :period, <Preis aus Konstante>) returning *; */
+  async subscribe() {
+    return todo('subscribe')
+  },
+
+  /* update subscriptions set status = 'cancelled', cancelled_at = now()
+   * where id = (select id from subscriptions where user_id = auth.uid() and renews_at > now() order by started_at desc limit 1) returning * */
+  async cancelSubscription() {
+    return todo('cancelSubscription')
+  },
+
+  /* RPC swipe_quota(:today, :tz) → { used, limit (null bei plus/premium), resets_at = (:today + 1) at time zone :tz } */
+  async getSwipeQuota() {
+    return todo('getSwipeQuota')
+  },
+
+  /* RPC explore_listings(filter):
+   * plan free → Filter ignorieren:
+   *   select ... from listings l where l.user_id <> auth.uid() and l.status = 'active'
+   *   order by (exists aktiver Boost) desc, distance_km limit 6;  + hidden_count = count(*) - 6, locked = true
+   * sonst wie getListings(filter), order by (exists aktiver Boost) desc, created_at desc */
+  async getExploreListings() {
+    return todo('getExploreListings')
+  },
+
+  /* RPC received_likes():
+   * select s.user_id, array_agg(s.listing_id), max(s.created_at) from swipes s join listings l on l.id = s.listing_id
+   * where l.user_id = auth.uid() and l.status = 'active' and s.direction = 'like'
+   *   and not exists (select 1 from matches m where auth.uid() = any(m.user_ids) and s.user_id = any(m.user_ids))
+   * group by s.user_id;
+   * plan <> 'premium' → nur { locked: true, count } zurückgeben, OHNE user-Daten (security definer, sonst sieht man es im Netzwerk-Tab) */
+  async getReceivedLikes() {
+    return todo('getReceivedLikes')
+  },
+
+  /* plan_left = plus: 8 - count(boosts where user_id = auth.uid() and source = 'plan' and starts_at >= Monatsbeginn ab Abo-Start)
+   *             premium: null, free: 0
+   * purchased = users.boost_credits */
+  async getBoostBalance() {
+    return todo('getBoostBalance')
+  },
+
+  /* RPC buy_boosts(pack_id): update users set boost_credits = boost_credits + :qty; insert into purchases ... */
+  async buyBoosts() {
+    return todo('buyBoosts')
+  },
+
+  /* RPC boost_listing(listing_id):
+   * Owner-Check, status = 'active', kein aktiver Boost (sonst 'boost_active'),
+   * Abo-Boost zuerst, sonst boost_credits - 1 (sonst 'no_boosts'),
+   * insert into boosts (listing_id, user_id, source) values (...) returning * */
+  async boostListing() {
+    return todo('boostListing')
   },
 }

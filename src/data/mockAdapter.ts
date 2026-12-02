@@ -7,6 +7,10 @@ import seed from './test.json'
 import { distanceKm, type LatLng } from '@/lib/geo'
 import type {
   Address,
+  BillingPeriod,
+  Boost,
+  BoostBalance,
+  BoostPack,
   Chat,
   CreateListingResult,
   DataAdapter,
@@ -15,15 +19,21 @@ import type {
   Match,
   Message,
   NewListing,
+  PaidPlanId,
+  PlanId,
+  Purchase,
+  ReceivedLike,
   RecordSwipeResult,
   Report,
   Review,
+  Subscription,
   Swipe,
   SwipeDeckOptions,
   SwipeDirection,
+  SwipeQuota,
   User,
 } from './types'
-import { BIO_MAX, NAME_MAX, NAME_MIN } from './types'
+import { ApiError, BIO_MAX, BOOST_HOURS, BOOST_PACKS, EXPLORE_TEASER_COUNT, NAME_MAX, NAME_MIN, PLANS } from './types'
 
 /** Mock-Login: "du bist User 1". */
 const CURRENT_USER_ID = '10000000-0000-4000-8000-000000000001'
@@ -58,6 +68,13 @@ interface Overlay {
   reports: Report[]
   /** Einmalige Belohnungen, die schon vergeben wurden (z. B. 'first_avatar') */
   rewards_claimed: string[]
+  subscriptions: Subscription[]
+  boosts: Boost[]
+  purchases: Purchase[]
+  /** = users.boost_credits: gekaufte Boosts von User 1 (verfallen nie) */
+  boost_credits: number
+  /** Swipes pro lokalem Kalendertag ('2026-12-02' → 7). Nur der heutige Tag wird behalten. */
+  swipe_counts: Record<string, number>
 }
 
 const emptyOverlay = (): Overlay => ({
@@ -73,6 +90,11 @@ const emptyOverlay = (): Overlay => ({
   reviews: [],
   reports: [],
   rewards_claimed: [],
+  subscriptions: [],
+  boosts: [],
+  purchases: [],
+  boost_credits: 0,
+  swipe_counts: {},
 })
 
 function loadOverlay(): Overlay {
@@ -108,6 +130,7 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v))
 
 function users(): User[] {
   const { xp_bonus, user_patch } = loadOverlay()
+  const subs = subscriptions()
   // Rating = berechnet aus reviews (wie später eine Postgres-View user_ratings)
   const stats = new Map<string, { sum: number; count: number }>()
   for (const r of reviews()) {
@@ -122,6 +145,7 @@ function users(): User[] {
       xp: u.xp + (xp_bonus[u.id] ?? 0),
       rating_avg: s ? Math.round((s.sum / s.count) * 10) / 10 : 0,
       rating_count: s?.count ?? 0,
+      plan: planFrom(subs, u.id),
     }
   })
 }
@@ -148,6 +172,119 @@ function swipes(): Swipe[] {
 
 const findUser = (id: string) => users().find((u) => u.id === id)
 const me = () => findUser(CURRENT_USER_ID)!
+
+// ---- Abo & Boosts -----------------------------------------------------------
+
+const nowIso = () => new Date().toISOString()
+
+function addPeriod(iso: string, period: BillingPeriod, n = 1): string {
+  const d = new Date(iso)
+  if (period === 'month') d.setMonth(d.getMonth() + n)
+  else d.setFullYear(d.getFullYear() + n)
+  return d.toISOString()
+}
+
+/** Aktive Abos verlängern sich automatisch (wie echte Abos). Gekündigte laufen bis renews_at aus. */
+function rolled(s: Subscription): Subscription {
+  if (s.status !== 'active') return s
+  const now = Date.now()
+  let renews = s.renews_at
+  for (let i = 0; i < 1000 && new Date(renews).getTime() <= now; i++) renews = addPeriod(renews, s.period)
+  return renews === s.renews_at ? s : { ...s, renews_at: renews }
+}
+
+function subscriptions(): Subscription[] {
+  return [...(seed.subscriptions as unknown as Subscription[]), ...loadOverlay().subscriptions].map(rolled)
+}
+
+/** Laufendes Abo (aktiv oder gekündigt, aber noch nicht abgelaufen). Neuestes gewinnt. */
+function currentSubFrom(subs: Subscription[], userId: string): Subscription | null {
+  const now = nowIso()
+  return (
+    subs
+      .filter((s) => s.user_id === userId && s.renews_at > now)
+      .sort((a, b) => b.started_at.localeCompare(a.started_at))[0] ?? null
+  )
+}
+const planFrom = (subs: Subscription[], userId: string): PlanId => currentSubFrom(subs, userId)?.plan ?? 'free'
+const currentSub = () => currentSubFrom(subscriptions(), CURRENT_USER_ID)
+const myPlan = () => PLANS[planFrom(subscriptions(), CURRENT_USER_ID)]
+
+function newSubscription(plan: PaidPlanId, period: BillingPeriod): Subscription {
+  const now = nowIso()
+  return {
+    id: uuid(),
+    user_id: CURRENT_USER_ID,
+    plan,
+    period,
+    status: 'active',
+    started_at: now,
+    renews_at: addPeriod(now, period),
+    cancelled_at: null,
+  }
+}
+
+/** Demo: Seed-Boosts werden immer relativ zu "jetzt" verankert (vor 6 h gestartet), sonst wären sie längst abgelaufen. */
+function boosts(): Boost[] {
+  const start = new Date()
+  start.setMinutes(0, 0, 0)
+  start.setHours(start.getHours() - 6)
+  const seeded = (seed.boosts as Boost[]).map((b) => ({
+    ...b,
+    starts_at: start.toISOString(),
+    ends_at: new Date(start.getTime() + BOOST_HOURS * 3600_000).toISOString(),
+  }))
+  return [...seeded, ...loadOverlay().boosts]
+}
+
+/** listing_id → Ende des aktiven Boosts */
+function activeBoosts(): Map<string, string> {
+  const now = nowIso()
+  const map = new Map<string, string>()
+  for (const b of boosts()) {
+    if (b.starts_at <= now && b.ends_at > now && (map.get(b.listing_id) ?? '') < b.ends_at) map.set(b.listing_id, b.ends_at)
+  }
+  return map
+}
+
+/** Abo-Boosts gelten pro Monat ab Abo-Start (auch beim Jahresabo: 8 pro Monat). */
+function boostPeriodStart(s: Subscription): string {
+  const now = nowIso()
+  let start = s.started_at
+  for (let i = 1; i < 1000; i++) {
+    const next = addPeriod(s.started_at, 'month', i)
+    if (next > now) break
+    start = next
+  }
+  return start
+}
+
+function boostBalance(): BoostBalance {
+  const sub = currentSub()
+  const perPeriod = PLANS[sub?.plan ?? 'free'].boosts_per_period
+  let plan_left: number | null = 0
+  if (perPeriod === null) plan_left = null
+  else if (sub && perPeriod > 0) {
+    const from = boostPeriodStart(sub)
+    const used = boosts().filter((b) => b.user_id === CURRENT_USER_ID && b.source === 'plan' && b.starts_at >= from).length
+    plan_left = Math.max(0, perPeriod - used)
+  }
+  return { plan_left, purchased: loadOverlay().boost_credits }
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0')
+/** Lokaler Kalendertag, z. B. '2026-12-02' (Reset um Mitternacht lokal). */
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+
+function swipeQuota(): SwipeQuota {
+  const resets = new Date()
+  resets.setHours(24, 0, 0, 0)
+  return {
+    used: loadOverlay().swipe_counts[dayKey()] ?? 0,
+    limit: myPlan().swipes_per_day,
+    resets_at: resets.toISOString(),
+  }
+}
 
 // ---- Datenschutz: fremde Adressen verlassen die "API" nicht ---------------
 // (addresses gibt es nur über getMyAddresses; bei fremden Inseraten auch keine address_id)
@@ -211,12 +348,29 @@ function searchScore(l: Listing, mySearches: Listing[]) {
 const mySearches = () =>
   listings().filter((l) => l.user_id === CURRENT_USER_ID && l.type === 'search' && l.status === 'active')
 
-function toDeckItem(l: Listing, from: LatLng, searches: Listing[]): Listing {
+function toDeckItem(l: Listing, from: LatLng, searches: Listing[], boosted = activeBoosts()): Listing {
   return {
     ...publicListing(l),
     distance_km: distanceKm(from, l),
     matches_my_search: searchScore(l, searches) === 2,
+    boosted_until: boosted.get(l.id) ?? null,
   }
+}
+
+/** Gemeinsame Abfrage für getListings & Explore (neueste zuerst). */
+function queryListings(filter: ListingFilter): Listing[] {
+  const q = filter.query?.trim().toLowerCase()
+  const from = filter.near ?? me()
+  const boosted = activeBoosts()
+  return listings()
+    .filter((l) => l.status === 'active')
+    .filter((l) => !filter.type || l.type === filter.type)
+    .filter((l) => !filter.category || l.category === filter.category)
+    .filter((l) => !filter.user_id || l.user_id === filter.user_id)
+    .filter((l) => !q || `${l.title} ${l.description}`.toLowerCase().includes(q))
+    .map((l) => ({ ...publicListing(l), distance_km: distanceKm(from, l), boosted_until: boosted.get(l.id) ?? null }))
+    .filter((l) => filter.radius_km === undefined || l.distance_km <= filter.radius_km)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
 }
 
 // ---- Fake-Realtime ----------------------------------------------------------
@@ -249,24 +403,34 @@ function insertMessage(chatId: string, senderId: string, text: string): Message 
 export const mockAdapter: DataAdapter = {
   async getListings(filter: ListingFilter = {}) {
     await delay()
-    const q = filter.query?.trim().toLowerCase()
-    const from = filter.near ?? me()
-    return listings()
-      .filter((l) => l.status === 'active')
-      .filter((l) => !filter.type || l.type === filter.type)
-      .filter((l) => !filter.category || l.category === filter.category)
-      .filter((l) => !filter.user_id || l.user_id === filter.user_id)
-      .filter((l) => !q || `${l.title} ${l.description}`.toLowerCase().includes(q))
-      .map((l) => ({ ...publicListing(l), distance_km: distanceKm(from, l) }))
-      .filter((l) => filter.radius_km === undefined || l.distance_km <= filter.radius_km)
-      .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .map(clone)
+    return queryListings(filter).map(clone)
   },
 
   async getListing(id) {
     await delay()
     const l = listings().find((x) => x.id === id)
-    return l ? clone({ ...publicListing(l), distance_km: distanceKm(me(), l) }) : null
+    return l ? clone({ ...publicListing(l), distance_km: distanceKm(me(), l), boosted_until: activeBoosts().get(l.id) ?? null }) : null
+  },
+
+  async getExploreListings(filter: ListingFilter = {}) {
+    await delay()
+    const plan = myPlan()
+    const boostedFirst = (a: Listing, b: Listing) => Number(!!b.boosted_until) - Number(!!a.boosted_until)
+    if (plan.explore_full) {
+      const items = queryListings(filter)
+        .filter((l) => l.user_id !== CURRENT_USER_ID)
+        .sort((a, b) => boostedFirst(a, b) || b.created_at.localeCompare(a.created_at))
+      return { listings: items.map(clone), locked: false, hidden_count: 0 }
+    }
+    // Free-Teaser: die nächsten Inserate um meinen Standort, Filter (auch Radius/Suche) werden ignoriert
+    const all = queryListings({})
+      .filter((l) => l.user_id !== CURRENT_USER_ID)
+      .sort((a, b) => boostedFirst(a, b) || a.distance_km! - b.distance_km!)
+    return {
+      listings: all.slice(0, EXPLORE_TEASER_COUNT).map(clone),
+      locked: true,
+      hidden_count: Math.max(0, all.length - EXPLORE_TEASER_COUNT),
+    }
   },
 
   async createListing(data: NewListing): Promise<CreateListingResult> {
@@ -469,15 +633,22 @@ export const mockAdapter: DataAdapter = {
         .filter((s) => s.user_id === CURRENT_USER_ID)
         .map((s) => [s.listing_id, s.direction]),
     )
+    const boosted = activeBoosts()
+    // Reihenfolge: geboostet → "On your list" → Nähe
     return listings()
       .filter((l) => l.status === 'active' && l.type === 'offer' && l.user_id !== CURRENT_USER_ID)
       .filter((l) => {
         const dir = mine.get(l.id)
         return dir === undefined || (include_passed && dir === 'pass')
       })
-      .map((l) => ({ item: toDeckItem(l, user, searches), score: searchScore(l, searches) }))
+      .map((l) => ({ item: toDeckItem(l, user, searches, boosted), score: searchScore(l, searches) }))
       .filter(({ item }) => item.distance_km! <= radius_km)
-      .sort((a, b) => b.score - a.score || a.item.distance_km! - b.item.distance_km!)
+      .sort(
+        (a, b) =>
+          Number(!!b.item.boosted_until) - Number(!!a.item.boosted_until) ||
+          b.score - a.score ||
+          a.item.distance_km! - b.item.distance_km!,
+      )
       .map(({ item }) => clone(item))
   },
 
@@ -486,6 +657,8 @@ export const mockAdapter: DataAdapter = {
     const listing = listings().find((l) => l.id === listingId)
     if (!listing) throw new Error('Listing not found')
     if (listing.user_id === CURRENT_USER_ID) throw new Error('That’s your own listing')
+    const quota = swipeQuota()
+    if (quota.limit !== null && quota.used >= quota.limit) throw new ApiError('limit_reached', 'Out of swipes for today')
 
     const all = swipes()
     const previous = all.find((s) => s.user_id === CURRENT_USER_ID && s.listing_id === listingId) ?? null
@@ -543,6 +716,8 @@ export const mockAdapter: DataAdapter = {
     }
 
     o.swipe_log.push({ swipe_id: swipe.id, previous, match_id: match?.id ?? null, xp: xp_earned })
+    const today = dayKey()
+    o.swipe_counts = { [today]: (o.swipe_counts[today] ?? 0) + 1 }
     saveOverlay(o)
     return { match: match ? clone(withMatchDetails(match)) : null, xp_earned }
   },
@@ -564,6 +739,9 @@ export const mockAdapter: DataAdapter = {
       }
       o.xp_bonus[CURRENT_USER_ID] = (o.xp_bonus[CURRENT_USER_ID] ?? 0) - entry.xp
     }
+    // Undo gibt einen Swipe zurück
+    const today = dayKey()
+    if (o.swipe_counts[today]) o.swipe_counts[today] -= 1
     saveOverlay(o)
     const listing = swipe && listings().find((l) => l.id === swipe.listing_id)
     return listing ? clone(toDeckItem(listing, me(), mySearches())) : null
@@ -614,8 +792,156 @@ export const mockAdapter: DataAdapter = {
     return clone(me())
   },
 
+  // ---- Abo & Boosts ---------------------------------------------------------
+
+  async getSubscription() {
+    await delay(100)
+    const s = currentSub()
+    return s ? clone(s) : null
+  },
+
+  async subscribe(plan, period) {
+    await delay(300)
+    if (plan !== 'plus' && plan !== 'premium') throw new Error('Unknown plan')
+    const cur = currentSub()
+    if (cur && cur.status === 'active' && cur.plan === plan && cur.period === period)
+      throw new ApiError('already_subscribed', 'You’re already on this plan')
+    const subscription = newSubscription(plan, period)
+    const purchase: Purchase = {
+      id: uuid(),
+      user_id: CURRENT_USER_ID,
+      product: `${plan}_${period}`,
+      price_cents: PLANS[plan].price_cents[period],
+      created_at: subscription.started_at,
+    }
+    const o = loadOverlay()
+    // Wechsel gilt sofort: altes Abo wird ersetzt
+    o.subscriptions = o.subscriptions.filter((s) => s.user_id !== CURRENT_USER_ID)
+    o.subscriptions.push(subscription)
+    o.purchases.push(purchase)
+    saveOverlay(o)
+    return clone({ subscription, purchase })
+  },
+
+  async cancelSubscription() {
+    await delay(250)
+    const cur = currentSub()
+    if (!cur) throw new ApiError('not_subscribed', 'You don’t have a plan to cancel')
+    if (cur.status === 'cancelled') return clone(cur)
+    const cancelled: Subscription = { ...cur, status: 'cancelled', cancelled_at: nowIso() }
+    const o = loadOverlay()
+    o.subscriptions = [...o.subscriptions.filter((s) => s.id !== cur.id), cancelled]
+    saveOverlay(o)
+    return clone(cancelled)
+  },
+
+  async getSwipeQuota() {
+    await delay(80)
+    return swipeQuota()
+  },
+
+  async getReceivedLikes() {
+    await delay()
+    const myActive = new Set(
+      listings()
+        .filter((l) => l.user_id === CURRENT_USER_ID && l.status === 'active')
+        .map((l) => l.id),
+    )
+    const matched = new Set(matches().filter((m) => m.user_ids.includes(CURRENT_USER_ID)).flatMap((m) => m.user_ids))
+    const byUser = new Map<string, Swipe[]>()
+    for (const s of swipes()) {
+      if (s.direction !== 'like' || s.user_id === CURRENT_USER_ID || matched.has(s.user_id) || !myActive.has(s.listing_id)) continue
+      byUser.set(s.user_id, [...(byUser.get(s.user_id) ?? []), s])
+    }
+    // Ohne Premium: nur die Anzahl, keine User-Daten
+    if (!myPlan().see_likes) return { locked: true as const, count: byUser.size }
+
+    const user = me()
+    const boosted = activeBoosts()
+    const all = listings()
+    const likes: ReceivedLike[] = [...byUser].flatMap(([uid, ss]) => {
+      const other = publicUser(findUser(uid))
+      if (!other) return []
+      return [
+        {
+          user: other,
+          liked_listings: ss
+            .map((s) => all.find((l) => l.id === s.listing_id))
+            .filter((l): l is Listing => !!l)
+            .map(publicListing),
+          their_offers: all
+            .filter((l) => l.user_id === uid && l.status === 'active' && l.type === 'offer')
+            .map((l) => ({ ...publicListing(l), distance_km: distanceKm(user, l), boosted_until: boosted.get(l.id) ?? null })),
+          distance_km: distanceKm(user, other),
+          created_at: ss.map((s) => s.created_at).sort().pop()!,
+        },
+      ]
+    })
+    likes.sort((a, b) => b.created_at.localeCompare(a.created_at))
+    return clone({ locked: false as const, count: likes.length, likes })
+  },
+
+  async getBoostBalance() {
+    await delay(80)
+    return boostBalance()
+  },
+
+  async buyBoosts(packId: BoostPack['id']) {
+    await delay(300)
+    const pack = BOOST_PACKS.find((p) => p.id === packId)
+    if (!pack) throw new Error('Unknown boost pack')
+    const purchase: Purchase = {
+      id: uuid(),
+      user_id: CURRENT_USER_ID,
+      product: pack.id,
+      price_cents: pack.price_cents,
+      created_at: nowIso(),
+    }
+    const o = loadOverlay()
+    o.boost_credits += pack.qty
+    o.purchases.push(purchase)
+    saveOverlay(o)
+    return clone({ balance: boostBalance(), purchase })
+  },
+
+  async boostListing(listingId) {
+    await delay(250)
+    const listing = listings().find((l) => l.id === listingId)
+    if (!listing || listing.user_id !== CURRENT_USER_ID) throw new Error('You can only boost your own listings')
+    if (listing.status !== 'active') throw new Error('Only active listings can be boosted')
+    if (activeBoosts().has(listingId)) throw new ApiError('boost_active', 'This one is already boosted')
+    // Abo-Boosts zuerst (verfallen am Monatsende), dann gekaufte
+    const bal = boostBalance()
+    let source: Boost['source']
+    if (bal.plan_left === null || bal.plan_left > 0) source = 'plan'
+    else if (bal.purchased > 0) source = 'purchase'
+    else throw new ApiError('no_boosts', 'No boosts left')
+    const now = new Date()
+    const boost: Boost = {
+      id: uuid(),
+      listing_id: listingId,
+      user_id: CURRENT_USER_ID,
+      source,
+      starts_at: now.toISOString(),
+      ends_at: new Date(now.getTime() + BOOST_HOURS * 3600_000).toISOString(),
+    }
+    const o = loadOverlay()
+    o.boosts.push(boost)
+    if (source === 'purchase') o.boost_credits = Math.max(0, o.boost_credits - 1)
+    saveOverlay(o)
+    return clone(boost)
+  },
+
   async resetDemoData() {
     localStorage.removeItem(STORAGE_KEY)
+  },
+
+  async setDemoPlan(plan) {
+    await delay(150)
+    const o = loadOverlay()
+    o.subscriptions = o.subscriptions.filter((s) => s.user_id !== CURRENT_USER_ID)
+    if (plan !== 'free') o.subscriptions.push(newSubscription(plan, 'month'))
+    saveOverlay(o)
   },
 }
 
