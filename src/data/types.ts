@@ -263,7 +263,7 @@ export const PLANS: Record<PlanId, Plan> = {
     id: 'free',
     name: 'Free',
     price_cents: { month: 0, year: 0 },
-    swipes_per_day: 15,
+    swipes_per_day: 8,
     boosts_per_period: 0,
     explore_full: false,
     see_likes: false,
